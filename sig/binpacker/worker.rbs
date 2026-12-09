@@ -8,5 +8,9 @@ module Binpacker
     def collect_results: (?expect_result: bool) -> (:finished | :crashed)
     def timings: () -> Array[untyped]
     def status: () -> (:crashed | :created | :error | :finished | :ready | :running)
+
+    private
+
+    def worker_exited?: () -> bool
   end
 end

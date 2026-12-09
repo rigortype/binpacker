@@ -212,7 +212,7 @@ module Binpacker
         if written == :wait_writable
           IO.select(nil, [@stdin_w], nil, 0.1)
         else
-          data = data.byteslice(written..)
+          data = data.byteslice(written..) || raise(WorkerError, "invalid control pipe write length")
         end
       end
     end
