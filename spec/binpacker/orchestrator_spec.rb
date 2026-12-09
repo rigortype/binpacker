@@ -36,6 +36,74 @@ RSpec.describe Binpacker::Orchestrator do
     end
   end
 
+  describe 'worker crashes' do
+    it 'accepts a result when test code writes without a newline' do
+      FileUtils.mkdir_p('spec')
+      File.write('spec/a_spec.rb', "print 'loading'; RSpec.describe('filtered') { it('passes') {} }\n")
+      cfg = config
+      allow(cfg).to receive(:scheduler).and_return({ 'algorithm' => 'lpt', 'steal_enabled' => false })
+
+      result = nil
+      expect {
+        result = described_class.new(cfg, quiet: true, passthrough: ['--tag', 'foo']).run
+      }.not_to output(/loading/).to_stdout
+
+      expect(result[:passed]).to be true
+    end
+
+    it 'reports selected tests when a worker fails to start' do
+      FileUtils.mkdir_p('spec')
+      File.write('spec/a_spec.rb', "RSpec.describe('pending') { it('passes') {} }\n")
+      allow_any_instance_of(Binpacker::Worker).to receive(:start).and_raise(Binpacker::WorkerError, 'failed to start')
+
+      result = nil
+      expect { result = described_class.new(config, quiet: true).run }
+        .to output(/worker 0 crashed.*a_spec\.rb/i).to_stderr
+      expect(result[:passed]).to be false
+    end
+
+    [false, true].each do |steal_enabled|
+      it "fails promptly and identifies unfinished files with stealing #{steal_enabled}" do
+        FileUtils.mkdir_p('spec')
+        File.write('spec/a_spec.rb', <<~RUBY)
+          RSpec.describe 'crash' do
+            it('kills its worker') do
+              Process.kill(:KILL, Process.ppid)
+              sleep 5
+            end
+          end
+        RUBY
+        File.write('spec/b_spec.rb', "RSpec.describe('pending') { it('passes') {} }\n")
+        cfg = config
+        allow(cfg).to receive(:scheduler).and_return({ 'algorithm' => 'lpt', 'steal_enabled' => steal_enabled })
+
+        result = nil
+        expect {
+          result = Timeout.timeout(4) { described_class.new(cfg, quiet: true).run }
+        }.to output(/worker 0 crashed.*a_spec\.rb.*b_spec\.rb/i).to_stderr
+        expect(result[:passed]).to be false
+      end
+
+      it "reports a worker that dies before dispatch with stealing #{steal_enabled}" do
+        FileUtils.mkdir_p('spec')
+        File.write('spec/a_spec.rb', "RSpec.describe('pending') { it('passes') {} }\n")
+        cfg = config
+        allow(cfg).to receive(:scheduler).and_return({ 'algorithm' => 'lpt', 'steal_enabled' => steal_enabled })
+        allow_any_instance_of(Binpacker::Worker).to receive(:start).and_wrap_original do |start, *args|
+          start.call(*args).tap do |worker|
+            Process.kill(:KILL, worker.instance_variable_get(:@pid))
+            Process.wait(worker.instance_variable_get(:@pid))
+          end
+        end
+
+        result = nil
+        expect { result = described_class.new(cfg, quiet: true).run }
+          .to output(/worker 0 crashed.*a_spec\.rb/i).to_stderr
+        expect(result[:passed]).to be false
+      end
+    end
+  end
+
   describe 'sharding' do
     # Four files of one example each. Sharding is a property of the run as a whole, so the assertion that
     # matters is over the SET of shards: each runs a strict subset, and together they run everything once.

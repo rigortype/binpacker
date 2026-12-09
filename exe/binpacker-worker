@@ -175,12 +175,14 @@ exit_code = 0
 # spawned test runners inherit, at /dev/null so readers see EOF.
 control = $stdin.dup
 $stdin.reopen(File::NULL)
+protocol = IO.new(3, 'w')
+protocol.close_on_exec = true
 
 $stderr.puts "[worker-#{wid}] #{options[:runner]} worker started"
 
 loop do
-  $stdout.puts JSON.generate({ type: "ready" })
-  $stdout.flush
+  protocol.puts JSON.generate({ type: "ready" })
+  protocol.flush
 
   tests = []
   done_or_eof = false
@@ -210,10 +212,10 @@ loop do
   end
 
   results.each do |r|
-    $stdout.puts JSON.generate({ type: "timing", file: r[:file], name: r[:name], time: r[:time] })
+    protocol.puts JSON.generate({ type: "timing", file: r[:file], name: r[:name], time: r[:time] })
   end
-  $stdout.puts JSON.generate({ type: "batch_result", exit_code: exit_code, passed: exit_code == 0, total: total, passed_count: passed })
-  $stdout.flush
+  protocol.puts JSON.generate({ type: "batch_result", exit_code: exit_code, passed: exit_code == 0, total: total, passed_count: passed })
+  protocol.flush
 end
 
 exit exit_code || 0
