@@ -5,8 +5,12 @@ module Binpacker
     def send_test: (untyped) -> nil
     def batch_done: () -> nil
     def wait_for_batch: () -> (nil | { timings: [], exit_code: 0 | 1, examples: untyped, passed: untyped } | { timings: [], exit_code: untyped, examples: untyped, passed: untyped })
-    def collect_results: () -> :finished
+    def collect_results: (?expect_result: bool) -> (:finished | :crashed)
     def timings: () -> Array[untyped]
     def status: () -> (:crashed | :created | :error | :finished | :ready | :running)
+
+    private
+
+    def worker_exited?: () -> bool
   end
 end

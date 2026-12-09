@@ -56,8 +56,20 @@ module Binpacker
       @predicted_loads = queues.map { |q| q.total_weight(timings) }
 
       runner_class = TestRunner.for(@config.test_runner)
-      workers = queues.map.with_index do |_queue, idx|
-        Worker.new(idx, runner_class, passthrough: @passthrough, quiet: @quiet).tap(&:start)
+      workers = []
+      begin
+        queues.each_index do |idx|
+          worker = Worker.new(idx, runner_class, passthrough: @passthrough, quiet: @quiet)
+          workers << worker
+          worker.start
+        end
+      rescue WorkerError => e
+        warn "worker startup failed: #{e.message}"
+        report_crash(workers.last, tests)
+        workers.each(&:cleanup)
+        @speed_factor = nil
+        write_report(queues.map { |queue| { files: queue.size, total_time: 0.0, examples: 0, passed: 0 } }, [])
+        return finalize(timing, [], false, 0, 0, tests)
       end
 
       if @config.scheduler['steal_enabled']
@@ -87,10 +99,17 @@ module Binpacker
       workers.zip(queues).each do |worker, queue|
         worker.send_tests(queue.remaining)
         progress.update(worker.id, done: 0, total: queue_totals[worker.id], file: queue.remaining.first&.file || '')
+      rescue WorkerError
+        report_crash(worker, queue.remaining)
       end
       progress.refresh
 
-      workers.each(&:signal_done)
+      workers.each do |worker|
+        next if worker.status == :crashed
+        worker.signal_done
+      rescue WorkerError
+        report_crash(worker, queues[worker.id].remaining)
+      end
 
       all_timings = []
       all_passed = true
@@ -101,7 +120,12 @@ module Binpacker
       worker_passed = Array.new(workers.size, 0)
 
       workers.each do |worker|
-        worker.collect_results
+        if worker.status == :crashed
+          all_passed = false
+          next
+        end
+        worker.collect_results(expect_result: queue_totals[worker.id] > 0)
+        report_crash(worker, queues[worker.id].remaining) if worker.status == :crashed
         all_timings.concat(worker.timings)
         all_passed &&= worker.success?
         total_examples += worker.example_count
@@ -143,6 +167,7 @@ module Binpacker
       queue_totals = queues.map(&:size)
       worker_done = Array.new(workers.size, 0)
       batch_sizes = Array.new(workers.size, 0)
+      batches = Array.new(workers.size) { [] }
       worker_time = Array.new(workers.size, 0.0)
       worker_examples = Array.new(workers.size, 0)
       worker_passed = Array.new(workers.size, 0)
@@ -151,9 +176,11 @@ module Binpacker
 
       workers.zip(queues).each do |worker, queue|
         batch = drain_batch(queue, floor)
+        batches[worker.id] = batch
         if batch.empty?
           worker.signal_done
-          worker.collect_results
+          worker.collect_results(expect_result: false)
+          report_crash(worker, []) if worker.status == :crashed
           all_timings.concat(worker.timings)
           all_passed &&= worker.success?
           worker_examples[worker.id] = worker.example_count
@@ -165,16 +192,26 @@ module Binpacker
           worker.send_tests(batch)
           worker.batch_done
           active << worker
+          batches[worker.id] = batch
           batch_sizes[worker.id] = batch.size
           current_file = batch.first&.file || ''
           progress.update(worker.id, done: 0, total: queue_totals[worker.id], file: current_file)
         end
+      rescue WorkerError
+        all_passed = false
+        report_crash(worker, batch + queue.remaining)
+        worker.cleanup
       end
 
       until active.empty?
         ready = active.find { |w| w.wait_for_batch }
         unless ready
-          active.reject! { |w| %i[crashed error].include?(w.status) }
+          active.select { |w| %i[crashed error].include?(w.status) }.each do |worker|
+            all_passed = false
+            report_crash(worker, batches[worker.id] + queues[worker.id].remaining)
+            all_timings.concat(worker.timings)
+            active.delete(worker)
+          end
           sleep 0.1
           next
         end
@@ -183,6 +220,7 @@ module Binpacker
           all_passed &&= ready.success?
 
           worker_done[ready.id] += batch_sizes[ready.id]
+          batches[ready.id] = []
           # Worker#example_count accumulates across batches, so these
           # are running totals per worker; the grand totals are summed
           # once after the loop, never added per batch.
@@ -202,14 +240,22 @@ module Binpacker
           end
 
           if next_batch.any?
+            batches[ready.id] = next_batch
             ready.send_tests(next_batch)
             ready.batch_done
             batch_sizes[ready.id] = next_batch.size
+            batches[ready.id] = next_batch
             current_file = next_batch.first&.file || ''
             progress.update(ready.id, done: worker_done[ready.id], total: queue_totals[ready.id], file: current_file)
             progress.refresh
           else
             ready.signal_done
+            ready.collect_results(expect_result: false)
+            all_passed &&= ready.success?
+            if ready.status == :crashed
+              all_passed = false
+              report_crash(ready, [])
+            end
             all_timings.concat(ready.timings)
             active.delete(ready)
             worker_done[ready.id] = queue_totals[ready.id]
@@ -218,6 +264,8 @@ module Binpacker
           end
         rescue WorkerError => e
           warn "worker #{ready.id} error: #{e.message}"
+          report_crash(ready, batches[ready.id] + queues[ready.id].remaining)
+          all_timings.concat(ready.timings)
           all_passed = false
           active.delete(ready)
         end
@@ -243,6 +291,11 @@ module Binpacker
 
       workers.each(&:cleanup)
       finalize(timing, all_timings, all_passed, total_examples, passed_examples, tests)
+    end
+
+    def report_crash(worker, tests)
+      files = tests.map { |test| test.name ? "#{test.file}:#{test.name}" : test.file }.uniq
+      warn "worker #{worker.id} crashed; unfinished or unconfirmed tests: #{files.empty? ? '(none)' : files.join(', ')}"
     end
 
     def write_report(worker_stats, all_timings)

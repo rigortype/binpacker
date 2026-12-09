@@ -16,6 +16,7 @@ module Binpacker
       @exit_code = 0
       @example_count = 0
       @passed_count = 0
+      @read_buffer = +""
     end
 
     def start
@@ -23,6 +24,7 @@ module Binpacker
 
       @stdin_r, @stdin_w = IO.pipe(encoding: "UTF-8")
       @stdout_r, @stdout_w = IO.pipe(encoding: "UTF-8")
+      @output_r, @output_w = IO.pipe(encoding: "UTF-8")
       @stderr_r, @stderr_w = IO.pipe(encoding: "UTF-8")
 
       @pid = Process.spawn(
@@ -30,20 +32,33 @@ module Binpacker
         "--runner", @runner_class.runner_name,
         "--id", @id.to_s,
         *passthrough_args,
-        in: @stdin_r, out: @stdout_w, err: @stderr_w,
+        in: @stdin_r, out: @output_w, err: @stderr_w, 3 => @stdout_w,
         close_others: true
       )
 
-      @stdin_r.close; @stdout_w.close; @stderr_w.close
+      @stdin_r.close; @stdout_w.close; @output_w.close; @stderr_w.close
+
+      @output_thread = Thread.new do
+        forward = !@quiet
+        loop do
+          chunk = @output_r.readpartial(4096)
+          begin
+            $stdout.write chunk if forward
+          rescue IOError, Errno::EPIPE
+            forward = false
+          end
+        end
+      rescue EOFError, IOError
+      end
 
       @stderr_thread = Thread.new do
         @stderr_r.each_line { |line| $stderr.write line unless @quiet }
       end
 
       ready_line = read_line(timeout: 30)
-      if ready_line
+      if ready_line && ready_line != :eof
         data = JSON.parse(ready_line.strip)
-        @status = :ready if data["type"] == "ready"
+        @status = :ready if data.is_a?(Hash) && data["type"] == "ready"
       end
 
       raise WorkerError, "worker #{@id} failed to start" unless @status == :ready
@@ -54,20 +69,28 @@ module Binpacker
     end
 
     def send_tests(tests)
-      tests.each { |t| @stdin_w.puts JSON.generate({ file: t.file, name: t.name }) }
+      tests.each { |t| write_message({ file: t.file, name: t.name }) }
+    rescue Errno::EPIPE, IOError
+      dispatch_failed
     end
 
     def send_test(test)
-      @stdin_w.puts JSON.generate({ file: test.file, name: test.name })
+      write_message({ file: test.file, name: test.name })
+    rescue Errno::EPIPE, IOError
+      dispatch_failed
     end
 
     def batch_done
-      @stdin_w.puts JSON.generate({ type: "done" })
+      write_message({ type: "done" })
+    rescue Errno::EPIPE, IOError
+      dispatch_failed
     end
 
     def signal_done
-      @stdin_w.puts JSON.generate({ type: "done" })
+      write_message({ type: "done" })
       @stdin_w.close
+    rescue Errno::EPIPE, IOError
+      dispatch_failed
     end
 
     def wait_for_batch
@@ -76,6 +99,11 @@ module Binpacker
         begin
           line = read_line(timeout: 1)
           return nil unless line
+          if line == :eof
+            reap_after_eof
+            reap_crashed
+            return nil
+          end
           next unless line.strip.start_with?("{")
           data = JSON.parse(line.strip)
 
@@ -109,26 +137,37 @@ module Binpacker
       nil
     end
 
-    def collect_results
+    def collect_results(expect_result: true)
       @status = :running
+      received_result = false
 
-      @stdout_r.each_line do |line|
+      loop do
+        line = read_line(timeout: 1)
+        next unless line
+        if line == :eof
+          reap_after_eof
+          break
+        end
         data = JSON.parse(line.strip)
+        unless data.is_a?(Hash)
+          $stdout.write line
+          next
+        end
         case data["type"]
         when "timing"
           @timings << { file: data["file"], name: data["name"], time: data["time"] }
         when "result"
+          received_result = true
           @exit_code = data["exit_code"]
           @passed = data["passed"]
           @example_count = data["total"] || 0
           @passed_count = data["passed_count"] || 0
-          break
         when "batch_result"
+          received_result = true
           @exit_code = data["passed"] ? 0 : 1
           @passed = data["passed"]
           @example_count = data["total"] || 0
           @passed_count = data["passed_count"] || 0
-          break
         when "output"
           $stdout.write data["text"] if data["text"]
         end
@@ -136,11 +175,14 @@ module Binpacker
         $stdout.write line
       end
 
-      Process.wait(@pid)
-      @status = :finished
+      process_status = @process_status || Process.wait2(@pid).last
+      @status = !process_status.signaled? && (received_result || !expect_result) ? :finished : :crashed
+      @exit_code = 1 unless process_status.success? && @status == :finished
+      @status
     rescue Errno::ECHILD
       @status = :crashed
-      @passed = false
+      @exit_code = 1
+      @status
     end
 
     def timings
@@ -148,17 +190,69 @@ module Binpacker
     end
 
     def success?
-      @exit_code == 0
+      @status != :crashed && @exit_code == 0
     end
 
     def cleanup
-      kill! if @status == :running || @status == :ready
-      [@stdin_w, @stdout_r, @stderr_r].each { |io| io&.close unless io&.closed? }
+      kill! if @pid && %i[created error running ready crashed].include?(@status) && !@process_status
       @stderr_thread&.kill
+      @output_thread&.join(0.1)
+      @output_thread&.kill
+      [@stdin_w, @stdout_r, @output_r, @stderr_r].each { |io| io&.close unless io&.closed? }
     rescue IOError
     end
 
     private
+
+    def write_message(message)
+      data = "#{JSON.generate(message)}\n"
+      until data.empty?
+        dispatch_failed if worker_exited?
+        written = @stdin_w.write_nonblock(data, exception: false)
+        if written == :wait_writable
+          IO.select(nil, [@stdin_w], nil, 0.1)
+        else
+          data = data.byteslice(written..) || raise(WorkerError, "invalid control pipe write length")
+        end
+      end
+    end
+
+    def reap_after_eof
+      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 0.1
+      until worker_exited?
+        if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+          Process.kill("KILL", @pid)
+          @process_status = Process.wait2(@pid).last
+          break
+        end
+        sleep 0.01
+      end
+    rescue Errno::ESRCH, Errno::ECHILD
+    end
+
+    def dispatch_failed
+      @status = :crashed
+      @exit_code = 1
+      raise WorkerError, "worker #{@id} control pipe closed"
+    end
+
+    def worker_exited?
+      return true if @process_status
+
+      result = Process.waitpid2(@pid, Process::WNOHANG)
+      @process_status = result.last if result
+      !@process_status.nil?
+    rescue Errno::ECHILD
+      true
+    end
+
+    def reap_crashed
+      @process_status = Process.wait2(@pid).last unless @process_status
+    rescue Errno::ECHILD
+    ensure
+      @status = :crashed
+      @exit_code = 1
+    end
 
     def passthrough_args
       return [] if @passthrough.empty?
@@ -168,16 +262,31 @@ module Binpacker
     end
 
     def kill!
-      Process.kill("TERM", @pid)
-      Process.wait(@pid)
+      return if worker_exited?
+
+      Process.kill("KILL", @pid)
+      @process_status = Process.wait2(@pid).last
     rescue Errno::ESRCH, Errno::ECHILD
     end
 
     def read_line(timeout: 1)
-      io = [@stdout_r]
-      readable = IO.select(io, nil, nil, timeout)
-      return nil unless readable
-      readable.first.first.gets
+      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout
+      loop do
+        if worker_exited?
+          @drain_deadline ||= Process.clock_gettime(Process::CLOCK_MONOTONIC) + 1
+          return :eof if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= @drain_deadline
+        end
+        if (newline = @read_buffer.index("\n"))
+          return @read_buffer.slice!(0, newline + 1)
+        end
+        remaining = (@drain_deadline || deadline) - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        return nil if remaining <= 0
+        next unless IO.select([@stdout_r], nil, nil, [remaining, 0.1].min)
+
+        chunk = @stdout_r.read_nonblock(4096, exception: false)
+        return :eof if chunk.nil?
+        @read_buffer << chunk unless chunk == :wait_readable
+      end
     rescue IOError, Errno::EPIPE
       nil
     end
