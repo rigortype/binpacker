@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-10
+
+v0.6.1 fixes how binpacker handles a worker process that exits unexpectedly. Such a crash now fails the run and identifies tests whose results were not confirmed. Runs with work stealing also stop waiting for the failed worker.
+
+### Fixed
+
+- **[worker]** Worker crashes now fail the run and identify unconfirmed tests in both static and work-stealing schedules ([#25](https://github.com/rigortype/binpacker/pull/25)).
+
 ## [0.6.0] - 2026-11-27
 
 v0.6.0 is a sharding follow-up that keeps the timing history behind a sharded matrix complete and comparable. `binpacker shards-merge` folds every shard's measurements back into one file, and opt-in speed normalization stops a slow CI runner from skewing the weights the next partition is cut on. Run reports now say how fast each runner was and limit drift to the shard's own files, and the bundled skills explain how to diagnose an unbalanced matrix.
@@ -167,7 +175,8 @@ work-stealing.
 - **[calibration]** `binpacker calibrate` runs tests serially to seed the
   timing file before the first parallel run.
 
-[Unreleased]: https://github.com/rigortype/binpacker/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/rigortype/binpacker/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/rigortype/binpacker/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/rigortype/binpacker/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/rigortype/binpacker/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/rigortype/binpacker/compare/v0.3.0...v0.4.0
