@@ -39,9 +39,14 @@ module Binpacker
       @stdin_r.close; @stdout_w.close; @output_w.close; @stderr_w.close
 
       @output_thread = Thread.new do
+        forward = !@quiet
         loop do
           chunk = @output_r.readpartial(4096)
-          $stdout.write chunk unless @quiet
+          begin
+            $stdout.write chunk if forward
+          rescue IOError, Errno::EPIPE
+            forward = false
+          end
         end
       rescue EOFError, IOError
       end
