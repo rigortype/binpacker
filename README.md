@@ -154,6 +154,27 @@ restore-keys: binpacker-timings-v2-${{ runner.os }}-
 
 Two things to expect afterwards. The first run partitions on filesize weighting, which is the documented cold-start path and costs one noisy run. And on GitHub Actions a cache saved on a feature branch is invisible to the default branch, so the first run *after the merge* is cold as well — the bump costs two cold runs, not one. Do not read a partition's balance from a run whose restore step logged `Cache not found for input keys`.
 
+## Recording an impact map
+
+Under `impact.record: true`, a run also records which source methods each Test called, and writes them to `impact.map_file` (default `binpacker.impact`):
+
+```yaml
+profiles:
+  record:
+    extends: ci
+    impact:
+      record: true
+      map_file: tmp/binpacker.impact
+```
+
+This is recording only. Nothing reads the map yet; selecting the Tests a change can reach comes later, and the file format may change until then.
+
+- The map holds, per Test (`[file, name]`), the project-relative source files it reached and the methods it called there, as `name@first_line-last_line`. It is stamped with the format version and `git rev-parse HEAD`. A map recorded at another revision is replaced, not merged. A Test the run did not execute (another shard's slice) keeps its entry only while the revision is unchanged, and Tests that are no longer discovered are dropped.
+- Recording turns on Ruby's `Coverage` in the test process, so it slows the run and uses more memory. Record in a scheduled full run, not in every pull request.
+- Attribution errs towards over-reaching. Code that runs while no Test does (loading files, `before(:suite)`, Minitest plugins and hooks) is added to every Test of that worker batch. Under `test_granularity: example`, every example of a file gets the whole file's coverage.
+- Code that runs in a subprocess, or in a non-main Ractor, is invisible. A Test that depends on it has nothing recorded for it.
+- With `impact.record` off (the default), the worker's command line, environment and output are unchanged.
+
 ## Roadmap
 
 - **Example-level granularity for scheduling** — `test_granularity: example` already exists for timing; using it to partition would let sharding past the heaviest-file floor.

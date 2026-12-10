@@ -115,3 +115,16 @@ These are Rigor's numbers from 2026-12-10, measured with `Coverage.start(methods
 - Rigor's subprocess specs (about 1,000 s of CI time) must be `always_run`. They test process boundaries, and coverage cannot see into them.
 
 If the replay in 02 shows the median Rigor pull request saving less than about a quarter of its spec time, stop after 02 and record why here.
+
+## Measurements
+
+Issue 01, recording overhead. Binpacker's own suite (178 examples, 4 workers, dynamic scheduler with `lpt`, cold-start timings warmed by one run first), `binpacker run --quiet` wall time, alternating runs, macOS arm64, Ruby 4.0:
+
+| | run 1 | run 2 | run 3 | mean |
+|---|---|---|---|---|
+| `impact.record: false` | 7.87 s | 8.09 s | 7.90 s | 7.95 s |
+| `impact.record: true` | 7.94 s | 7.99 s | 7.93 s | 7.95 s |
+
+No overhead is measurable here. That suite is dominated by specs that start nested rspec and Minitest processes, so it says little about a CPU-bound suite. The Rigor `ci` profile has not been measured yet (the figure that matters for the go/no-go) and is still owed.
+
+Map sanity check on the same run (17 Tests, one per spec file): `scheduler_spec.rb` reached `scheduler.rb`, `test_discovery.rb` and `worker_queue.rb` and not `cli.rb` or `orchestrator.rb`; `orchestrator_spec.rb` reached `orchestrator.rb`, `worker.rb`, `report.rb` and other run-path files; `config_spec.rb` reached only `config.rb`. Binpacker's suite has no CLI spec, so no entry reaches `cli.rb`. A spec file with no `def` of its own records no entry for itself, so "a Test whose own file changed" (issue 04) must not rely on the map for that.

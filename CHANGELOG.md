@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **[impact]** `impact.record: true` records per-Test method coverage into `impact.map_file` (default `binpacker.impact`).
+  - The map lists, for each Test, the project source files it reached and the methods it called, stamped with the recorded revision. It is recording only for now: nothing selects Tests from it yet. Coverage slows the run, code that runs in subprocesses or non-main Ractors is not observed, and with the key off the run is unchanged.
+
 ## [0.6.1] - 2026-12-10
 
 v0.6.1 fixes how binpacker handles a worker process that exits unexpectedly. Such a crash now fails the run and identifies tests whose results were not confirmed. Runs with work stealing also stop waiting for the failed worker.
