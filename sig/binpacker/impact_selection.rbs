@@ -1,0 +1,36 @@
+module Binpacker
+  class ImpactSelection
+    class Result
+      attr_accessor full_run: bool
+      attr_accessor reasons: Array[String]
+      attr_accessor selected: Array[[String, String]]
+      attr_accessor skipped: Array[[String, String]]
+      attr_accessor changed: Array[String]
+      attr_accessor classification: Hash[String, String]
+      attr_accessor unmapped: Array[[String, String]]
+    end
+
+    class Hunk
+      attr_accessor removed: Array[[Integer, String]]
+      attr_accessor added: Array[[Integer, String]]
+    end
+
+    MAGIC_COMMENT: Regexp
+    HUNK_HEADER: Regexp
+    GLOB_FLAGS: Integer
+
+    module Glob
+      def self.match?: (Array[untyped], String) -> bool
+      def self.match_one?: (String, String) -> bool
+    end
+
+    module MethodRanges
+      def self.parse: (String, ?backend: Symbol?) -> Array[[String, Integer, Integer]]?
+      def self.prism_defs: (String) -> Array[[String, Integer, Integer]]?
+      def self.ast_defs: (String) -> Array[[String, Integer, Integer]]?
+    end
+
+    def initialize: (map: Hash[[String, String], Hash[String, Array[String]]], tests: Array[Binpacker::Test], impact: Hash[String, untyped], ?dir: String, ?test_pattern: String?, ?test_exclude: Array[String]?) -> void
+    def select: (base: String, head: String) -> Result
+  end
+end

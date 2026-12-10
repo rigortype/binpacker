@@ -1,0 +1,27 @@
+module Binpacker
+  class ImpactReplay
+    class Row
+      attr_accessor range: String
+      attr_accessor changed: Array[String]
+      attr_accessor selected: Array[[String, String]]
+      attr_accessor skipped: Array[[String, String]]
+      attr_accessor full_run: bool
+      attr_accessor reasons: Array[String]
+      attr_accessor skipped_weight: Float
+      attr_accessor total_weight: Float
+      attr_accessor classification: Hash[String, String]
+
+      def saved_percent: () -> Float
+    end
+
+    def self.parse_range: (String) -> [String, String]
+    def self.read_ranges_file: (String) -> Array[String]
+    def self.format_row: (Row) -> String
+    def self.format_summary: (Hash[String, untyped]) -> Array[String]
+    def self.to_h: (Array[Row], Hash[String, untyped]) -> Hash[String, untyped]
+    def self.row_to_h: (Row) -> Hash[String, untyped]
+
+    def initialize: (selection: ImpactSelection, weights: Hash[[String, String], Float]) -> void
+    def call: (Array[String]) -> [Array[Row], Hash[String, untyped]]
+  end
+end

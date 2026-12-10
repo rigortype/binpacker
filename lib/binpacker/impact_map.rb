@@ -39,6 +39,21 @@ module Binpacker
       {}
     end
 
+    # The stored map's [revision, entries] whatever revision it was recorded at, or nil when the file is
+    # missing, corrupt or of another format. For `impact replay`, which prices old ranges against a newer map.
+    def load_any_revision
+      return nil unless File.exist?(@path)
+
+      data = JSON.parse(File.read(@path, encoding: "UTF-8"))
+      raise JSON::ParserError, "not an object" unless data.is_a?(Hash) && data["tests"].is_a?(Array)
+      return nil unless data["format"] == FORMAT
+
+      [data["revision"], data["tests"].to_h { |t| [[t.fetch("file"), t.fetch("name")], t.fetch("reached")] }]
+    rescue JSON::ParserError, KeyError, TypeError, SystemCallError => e
+      warn "binpacker impact: ignoring unreadable #{@path} (#{e.class}: #{e.message})"
+      nil
+    end
+
     def save(entries, revision:)
       tests = entries.keys.sort.map { |file, name| { "file" => file, "name" => name, "reached" => entries[[file, name]] } }
       FileUtils.mkdir_p(File.dirname(@path))

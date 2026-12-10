@@ -139,3 +139,46 @@ Rigor, 2026-12-10, at rigortype/rigor 093cd73: `spec/rigor/{cli,configuration,si
 - **Paths.** No path under `vendor/` or a gem directory was recorded.
 
 Map sanity check on the same run (17 Tests, one per spec file): `scheduler_spec.rb` reached `scheduler.rb`, `test_discovery.rb` and `worker_queue.rb` and not `cli.rb` or `orchestrator.rb`; `orchestrator_spec.rb` reached `orchestrator.rb`, `worker.rb`, `report.rb` and other run-path files; `config_spec.rb` reached only `config.rb`. Binpacker's suite has no CLI spec, so no entry reaches `cli.rb`. A spec file with no `def` of its own records no entry for itself, so "a Test whose own file changed" (issue 04) must not rely on the map for that.
+
+### Issue 02: replay on Rigor (go/no-go)
+
+**Map.** On 2026-12-10, CI recorded a full map over Rigor's default suite: rigortype/rigor run 48545481184, branch `probe/impact-map`, six shards. It covers 1,236 Test files, all green, about 77 MB in total. With recording on, the shards took 556–1,339 s each.
+
+**Replay inputs.**
+- The last 60 merged pull requests on master, replayed as `first-parent..second-parent` of each merge commit.
+- Weights from the CI timing file of run 48532322750, 17,174 s in total.
+- The profile:
+
+  | Key | Globs |
+  |---|---|
+  | `full_run_on` | `data/**`, `sig/**`, `spec/support/**`, `spec/fixtures/**`, `spec/spec_helper.rb`, the lockfile, the gemspec, `.rspec`, `binpacker.yml`, `.rigor*.yml` |
+  | `always_run` | `spec/docs/**`, `spec/tool/**`, the subprocess specs, `mcp/server_spec.rb`, `self_check_gates_config_spec.rb` |
+  | `ignore` | Markdown, `docs/**`, `changelog.d/**`, `approval-queue.d/**`, `.claude/**`, `.github/**` |
+
+  The `always_run` set costs 15% of the suite, so no range can save more than 85%.
+
+**Variants.**
+- **a.** The profile above.
+- **b.** Variant a, also ignoring the specs that other CI jobs run: plugin and example integration specs and the pool runner spec. It also ignores `apps/**`, `editors/**` and the RuboCop configuration.
+- **c.** Variant b, with `spec/support` read as source instead of forcing a full run.
+- **d.** Variant c, also ignoring `sig/**`. This is an optimistic upper bound: whether any spec reads `sig/` was not checked.
+
+**Results.** 44 of the 60 ranges touched code. The other 16 touched only docs or CI, which Rigor's CI already skips.
+
+| Variant | Full runs, all 60 ranges | Code ranges: full runs | Saving p25 | Median | p75 | Mean |
+|---|---|---|---|---|---|---|
+| a | 39 (65%) | — | — | — | — | — |
+| b | 34 (57%) | 30 of 44 | 0% | 0% | 5.5% | 13.1% |
+| c | — | 30 of 44 | 0% | 0% | 5.5% | 13.1% |
+| d | — | 23 of 44 | 0% | 0% | 6.3% | 16.0% |
+
+For variant a, the median saving over all 60 ranges was 0% and the mean 22.7%.
+
+**Why the saving is small.**
+- **Full runs.** Rigor's pull requests routinely add rows to `spec/fixtures`, `spec/support`, `sig/` and `data/`, and those force a full run. A fixture is read as data, so coverage cannot attribute it to a Test. A few more full runs came from new, unmapped source files.
+- **Engine changes.** When a pull request touches only `lib/rigor/{environment,scope,analysis}`, method-level selection still picks 650–760 of the 1,236 files, a 4–10% saving. Rigor's specs are mostly end-to-end over the engine, as the coverage counts above already suggested.
+- **Where selection pays.** Changes confined to `tool/` or one plugin saved 67–85%. Those pull requests are a minority.
+
+**Decision: no-go for Rigor.** The median code-touching pull request saves 0%, against the bar of about 25%. Issues 03 and 04 are not worth building for Rigor's sake.
+
+The replay command and the recorder stay useful to projects whose specs are more unit-shaped. Whether to ship `impact replay` on its own is a separate call. Rigor's CI time is better attacked through the per-file costs: environment-build reuse, and spec files over the per-worker floor.

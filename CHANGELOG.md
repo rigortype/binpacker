@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **[impact]** `binpacker impact replay RANGE...` estimates what change-based test selection would have saved over past commit ranges.
+  - Each `BASE..HEAD` range (or `--ranges-file`) is diffed from the merge base, and its changed methods are matched by name against the impact map. The per-range lines and the summary report the share of full runs by reason and the distribution of the saved time, with an optional `--json` file. It runs no Tests. The new `impact.full_run_on`, `always_run`, `ignore` and `source_roots` keys classify changed paths, and a path that nothing classifies means a full run.
+
 ## [0.6.2] - 2026-12-10
 
 v0.6.2 introduces opt-in recording of each test's source and method coverage in an impact map. The map records the revision alongside the observed coverage, providing data for future change-based test selection. Recording is disabled by default and does not yet select tests.
