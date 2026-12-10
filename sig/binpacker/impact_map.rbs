@@ -1,0 +1,10 @@
+module Binpacker
+  class ImpactMap
+    FORMAT: 1
+
+    def self.current_revision: (?String) -> String?
+    def initialize: (String) -> void
+    def load: (revision: String?) -> Hash[[String, String], Hash[String, Array[String]]]
+    def save: (Hash[[String, String], Hash[String, Array[String]]], revision: String?) -> void
+  end
+end

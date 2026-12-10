@@ -42,6 +42,7 @@ module Binpacker
 
       scheduler = Scheduler.for(@config.scheduler['algorithm'])
       @discovered_count = tests.size
+      @discovered_keys = tests.map(&:key)
       tests = @shard.select(tests: tests, timings: timings, scheduler: scheduler) if @shard
       @selected_count = tests.size
       @selected_keys = tests.map(&:key)
@@ -59,7 +60,7 @@ module Binpacker
       workers = []
       begin
         queues.each_index do |idx|
-          worker = Worker.new(idx, runner_class, passthrough: @passthrough, quiet: @quiet)
+          worker = Worker.new(idx, runner_class, passthrough: @passthrough, quiet: @quiet, impact: record_impact?)
           workers << worker
           worker.start
         end
@@ -112,6 +113,7 @@ module Binpacker
       end
 
       all_timings = []
+      all_impacts = []
       all_passed = true
       total_examples = 0
       passed_examples = 0
@@ -127,6 +129,7 @@ module Binpacker
         worker.collect_results(expect_result: queue_totals[worker.id] > 0)
         report_crash(worker, queues[worker.id].remaining) if worker.status == :crashed
         all_timings.concat(worker.timings)
+        all_impacts.concat(worker.impacts)
         all_passed &&= worker.success?
         total_examples += worker.example_count
         passed_examples += worker.passed_count
@@ -156,11 +159,12 @@ module Binpacker
       @speed_factor = timing.speed_factor(all_timings)
       write_report(worker_stats, all_timings)
 
-      finalize(timing, all_timings, all_passed, total_examples, passed_examples, tests)
+      finalize(timing, all_timings, all_passed, total_examples, passed_examples, tests, all_impacts)
     end
 
     def run_dynamic(workers, queues, timing, tests, floor)
       all_timings = []
+      all_impacts = []
       all_passed = true
       active = []
 
@@ -182,6 +186,7 @@ module Binpacker
           worker.collect_results(expect_result: false)
           report_crash(worker, []) if worker.status == :crashed
           all_timings.concat(worker.timings)
+          all_impacts.concat(worker.impacts)
           all_passed &&= worker.success?
           worker_examples[worker.id] = worker.example_count
           worker_passed[worker.id] = worker.passed_count
@@ -210,6 +215,7 @@ module Binpacker
             all_passed = false
             report_crash(worker, batches[worker.id] + queues[worker.id].remaining)
             all_timings.concat(worker.timings)
+            all_impacts.concat(worker.impacts)
             active.delete(worker)
           end
           sleep 0.1
@@ -257,6 +263,7 @@ module Binpacker
               report_crash(ready, [])
             end
             all_timings.concat(ready.timings)
+            all_impacts.concat(ready.impacts)
             active.delete(ready)
             worker_done[ready.id] = queue_totals[ready.id]
             progress.update(ready.id, done: queue_totals[ready.id], total: queue_totals[ready.id], file: 'done')
@@ -266,6 +273,7 @@ module Binpacker
           warn "worker #{ready.id} error: #{e.message}"
           report_crash(ready, batches[ready.id] + queues[ready.id].remaining)
           all_timings.concat(ready.timings)
+          all_impacts.concat(ready.impacts)
           all_passed = false
           active.delete(ready)
         end
@@ -290,7 +298,7 @@ module Binpacker
       write_report(worker_stats, all_timings)
 
       workers.each(&:cleanup)
-      finalize(timing, all_timings, all_passed, total_examples, passed_examples, tests)
+      finalize(timing, all_timings, all_passed, total_examples, passed_examples, tests, all_impacts)
     end
 
     def report_crash(worker, tests)
@@ -350,11 +358,12 @@ module Binpacker
       batch
     end
 
-    def finalize(timing, all_timings, all_passed, total_examples, passed_examples, tests)
+    def finalize(timing, all_timings, all_passed, total_examples, passed_examples, tests, all_impacts = [])
       unless all_timings.empty?
         timing.append_all(normalize? ? normalized(all_timings) : all_timings)
         timing.compact!
       end
+      write_impact_map(all_impacts) if record_impact?
       empty_filter = minitest_empty_filter?(tests, total_examples)
       all_passed = false if empty_filter
 
@@ -365,6 +374,28 @@ module Binpacker
         timings: all_timings,
         empty_filter: empty_filter
       }
+    end
+
+    def impact_config
+      @config.respond_to?(:impact) ? (@config.impact || {}) : {}
+    end
+
+    def record_impact?
+      impact_config["record"] == true
+    end
+
+    # Keeps the stored entries only when they were recorded at this revision, drops those of Tests that are no
+    # longer discovered (before shard selection), and overwrites the Tests that recorded fresh this run.
+    def write_impact_map(all_impacts)
+      map = ImpactMap.new(impact_config["map_file"] || "binpacker.impact")
+      revision = ImpactMap.current_revision
+      discovered = (@discovered_keys || []).to_set
+      entries = map.load(revision: revision).select { |key, _| discovered.include?(key) }
+      all_impacts.each do |impact|
+        key = [impact[:file], impact[:name]]
+        entries[key] = impact[:reached] if discovered.include?(key)
+      end
+      map.save(entries, revision: revision)
     end
 
     # `normalize_speed: true` records each sample divided by the run's speed factor (Timing#speed_factor),

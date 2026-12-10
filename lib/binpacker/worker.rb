@@ -6,13 +6,15 @@ module Binpacker
   class Worker
     attr_reader :id, :status, :example_count, :passed_count
 
-    def initialize(id, runner_class, passthrough: [], quiet: false)
+    def initialize(id, runner_class, passthrough: [], quiet: false, impact: false)
       @id = id
       @runner_class = runner_class
       @passthrough = passthrough
       @quiet = quiet
+      @impact = impact
       @status = :created
       @timings = []
+      @impacts = []
       @exit_code = 0
       @example_count = 0
       @passed_count = 0
@@ -32,6 +34,7 @@ module Binpacker
         "--runner", @runner_class.runner_name,
         "--id", @id.to_s,
         *passthrough_args,
+        *(@impact ? ["--impact"] : []),
         in: @stdin_r, out: @output_w, err: @stderr_w, 3 => @stdout_w,
         close_others: true
       )
@@ -109,6 +112,8 @@ module Binpacker
 
           if data["type"] == "timing"
             @timings << { file: data["file"], name: data["name"], time: data["time"] }
+          elsif data["type"] == "impact"
+            @impacts << impact_record(data)
           elsif data["type"] == "batch_result"
             @exit_code = data["passed"] ? 0 : 1
             @example_count += data["total"] || 0
@@ -156,6 +161,8 @@ module Binpacker
         case data["type"]
         when "timing"
           @timings << { file: data["file"], name: data["name"], time: data["time"] }
+        when "impact"
+          @impacts << impact_record(data)
         when "result"
           received_result = true
           @exit_code = data["exit_code"]
@@ -189,6 +196,11 @@ module Binpacker
       @timings
     end
 
+    # Per-Test reached methods the worker recorded under impact.record, as { file:, name:, reached: }.
+    def impacts
+      @impacts
+    end
+
     def success?
       @status != :crashed && @exit_code == 0
     end
@@ -203,6 +215,10 @@ module Binpacker
     end
 
     private
+
+    def impact_record(data)
+      { file: data["file"], name: data["name"], reached: data["reached"] || {} }
+    end
 
     def write_message(message)
       data = "#{JSON.generate(message)}\n"

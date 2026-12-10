@@ -1,6 +1,6 @@
 # 01 — Record per-Test method coverage into an impact map
 
-Status: needs-triage
+Status: done
 Severity: Medium
 
 ## What

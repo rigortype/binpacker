@@ -115,3 +115,27 @@ These are Rigor's numbers from 2026-12-10, measured with `Coverage.start(methods
 - Rigor's subprocess specs (about 1,000 s of CI time) must be `always_run`. They test process boundaries, and coverage cannot see into them.
 
 If the replay in 02 shows the median Rigor pull request saving less than about a quarter of its spec time, stop after 02 and record why here.
+
+## Measurements
+
+Issue 01, recording overhead. Binpacker's own suite (178 examples, 4 workers, dynamic scheduler with `lpt`, cold-start timings warmed by one run first), `binpacker run --quiet` wall time, alternating runs, macOS arm64, Ruby 4.0:
+
+| | run 1 | run 2 | run 3 | mean |
+|---|---|---|---|---|
+| `impact.record: false` | 7.87 s | 8.09 s | 7.90 s | 7.95 s |
+| `impact.record: true` | 7.94 s | 7.99 s | 7.93 s | 7.95 s |
+
+No overhead is measurable here. That suite is dominated by specs that start nested rspec and Minitest processes, so it says little about a CPU-bound suite. The CPU-bound figure comes from Rigor below.
+
+Rigor, 2026-12-10, at rigortype/rigor 093cd73: `spec/rigor/{cli,configuration,sig_gen}/*_spec.rb` without the subprocess specs, which is 77 files and 1,807 examples. Run with 4 workers and `lpt`, under `bundle exec`, two alternating pairs:
+
+| | pair 1 | pair 2 |
+|---|---|---|
+| `impact.record: false` | 233 s | 240 s |
+| `impact.record: true` | 325 s | 316 s |
+
+- **Overhead.** Recording costs about 35% more wall time on a CPU-bound suite. Recording belongs in a scheduled run, not in every pull request.
+- **Map size.** The map is 6.9 MB for these 77 Tests. The narrowest Test, `configuration/defaults_spec.rb`, reached 56 files and 188 methods. The median, `sig_gen/alias_rendering_spec.rb`, reached 294 files and 2,055 methods. The widest, `cli/json_document_spec.rb`, reached 636 files and 7,867 methods. A full Rigor map would run to tens of MB, so issue 02 should consider interning method ids if the size matters for a CI cache.
+- **Paths.** No path under `vendor/` or a gem directory was recorded.
+
+Map sanity check on the same run (17 Tests, one per spec file): `scheduler_spec.rb` reached `scheduler.rb`, `test_discovery.rb` and `worker_queue.rb` and not `cli.rb` or `orchestrator.rb`; `orchestrator_spec.rb` reached `orchestrator.rb`, `worker.rb`, `report.rb` and other run-path files; `config_spec.rb` reached only `config.rb`. Binpacker's suite has no CLI spec, so no entry reaches `cli.rb`. A spec file with no `def` of its own records no entry for itself, so "a Test whose own file changed" (issue 04) must not rely on the map for that.

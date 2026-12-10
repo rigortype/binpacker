@@ -20,6 +20,10 @@ module Binpacker
         "strategy" => "static",
         "steal_enabled" => false,
         "algorithm" => "multifit"
+      },
+      "impact" => {
+        "record" => false,
+        "map_file" => "binpacker.impact"
       }
     }.freeze
 
@@ -47,6 +51,10 @@ module Binpacker
 
     def scheduler
       @merged["scheduler"]
+    end
+
+    def impact
+      @merged["impact"]
     end
 
     def worker_count

@@ -3,6 +3,7 @@
 require_relative 'binpacker/version'
 require_relative 'binpacker/config'
 require_relative 'binpacker/timing'
+require_relative 'binpacker/impact_map'
 require_relative 'binpacker/test_discovery'
 require_relative 'binpacker/worker_queue'
 require_relative 'binpacker/scheduler'
