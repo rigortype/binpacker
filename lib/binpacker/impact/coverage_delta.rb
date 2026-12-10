@@ -26,7 +26,8 @@ module Binpacker
       end
 
       def initialize(root: Dir.pwd)
-        @roots = [root, real(root)].compact.uniq.map { |dir| dir.end_with?("/") ? dir : "#{dir}/" }
+        resolved = real(root)
+        @roots = (resolved ? [root, resolved] : [root]).uniq.map { |dir| dir.end_with?("/") ? dir : "#{dir}/" }
         @excluded = excluded_dirs
         @relative = {}
       end
