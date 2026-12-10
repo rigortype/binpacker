@@ -12,11 +12,23 @@ rescue LoadError
   # Minitest not installed — rspec-only use
 end
 
-def run_rspec(files, wid, rspec_args)
+IMPACT_DIR = File.expand_path("../lib/binpacker/impact", __dir__)
+
+def run_rspec(files, wid, rspec_args, tests: [], impact: false)
   outfile = Tempfile.new("binpacker-rspec-out")
   progress_outfile = Tempfile.new("binpacker-rspec-progress")
   outfile.close
   progress_outfile.close
+  sidecar = nil
+  env = nil
+  if impact
+    # Coverage must start before .rspec's requires and the spec helper load, so it rides RUBYOPT into the child.
+    sidecar = Tempfile.new("binpacker-impact")
+    sidecar.close
+    rubyopt = [ENV["RUBYOPT"], "-r#{File.join(IMPACT_DIR, 'coverage_start.rb')}"].compact.join(" ")
+    env = { "RUBYOPT" => rubyopt, "BINPACKER_IMPACT_OUT" => sidecar.path }
+    rspec_args = [*rspec_args, "--require", File.join(IMPACT_DIR, "rspec_recorder.rb")]
+  end
 
   cmd = [
     "rspec",
@@ -25,7 +37,7 @@ def run_rspec(files, wid, rspec_args)
     *rspec_args,
     *files
   ]
-  system(*cmd, exception: false)
+  env ? system(env, *cmd, exception: false) : system(*cmd, exception: false)
   exit_status = $?.exitstatus || 1
 
   if File.exist?(progress_outfile.path) && File.size(progress_outfile.path) > 0
@@ -40,10 +52,30 @@ def run_rspec(files, wid, rspec_args)
     { file: ex["file_path"], name: ex["full_description"] || ex["description"], time: ex["run_time"] || 0.0 }
   end
 
-  [exit_status, results, examples.size, (summary["failure_count"] || 0) == 0 ? examples.size : examples.size - summary["failure_count"]]
+  passed = (summary["failure_count"] || 0) == 0 ? examples.size : examples.size - summary["failure_count"]
+  [exit_status, results, examples.size, passed, impact ? rspec_impacts(sidecar.path, tests, wid) : nil]
 ensure
   outfile&.unlink
   progress_outfile&.unlink
+  sidecar&.unlink
+end
+
+# Reads the recorder's sidecar and builds one impact record per scheduled Test: the Test's own spec file, the
+# shared coverage (loading, before(:suite), ...) and the files no scheduled Test claims (a group defined by a
+# helper), so attribution over-selects rather than under-selects.
+def rspec_impacts(path, tests, wid)
+  data = JSON.parse(File.read(path, encoding: "UTF-8"))
+  files = data.fetch("files")
+  shared = data.fetch("shared")
+  test_files = tests.map { |t| t["file"].sub(%r{\A\./}, "") }.to_set
+  orphans = files.reject { |file, _| test_files.include?(file) }.values
+  tests.map { |t| [t["file"], t["name"]] }.uniq.map do |file, name|
+    own = files[file.sub(%r{\A\./}, "")]
+    { file: file, name: name, reached: Binpacker::Impact::CoverageDelta.union(shared, own, *orphans) }
+  end
+rescue StandardError => e
+  $stderr.puts "[worker-#{wid}] impact sidecar unreadable (#{e.class}: #{e.message}); no impact recorded for this batch"
+  nil
 end
 
 def add_project_load_paths
@@ -59,7 +91,54 @@ def run_minitest_after_run_hooks
   Minitest.class_variable_get(:@@after_run).reverse_each(&:call)
 end
 
-def run_minitest(tests, wid, minitest_args)
+# Attributes Coverage deltas for the in-process Minitest run. The window around a Test's run belongs to that
+# Test; everything else (loading, plugins, hooks) is shared and goes to every Test of the batch.
+class MinitestImpactTracker
+  def initialize
+    @delta = Binpacker::Impact::CoverageDelta.new(root: Dir.pwd)
+    @shared = []
+    @by_test = Hash.new { |hash, key| hash[key] = [] }
+    @parallel = false
+  end
+
+  # One tracker lives as long as the worker process, because a file loaded in an earlier batch is not loaded
+  # (and its load-time code not run) again in a later one: the shared coverage persists across batches, while
+  # per-Test attribution starts afresh.
+  def begin_batch
+    @shared << @delta.take
+    @by_test.clear
+    @parallel = false
+  end
+
+  # Loading a file runs helpers and project code that every later file reuses without running again, so what
+  # a load reached cannot be pinned on the file being loaded: it is shared.
+  def loaded
+    @shared << @delta.take
+  end
+
+  # Methods of parallel Tests run on other threads, so a window cannot be pinned on one Test: treat all as shared.
+  def parallel!
+    @parallel = true
+  end
+
+  def around_run(file, full_name)
+    @shared << @delta.take
+    yield
+  ensure
+    (@parallel ? @shared : @by_test[[file, full_name]]) << @delta.take
+  end
+
+  def records(selected)
+    @shared << @delta.take
+    shared = Binpacker::Impact::CoverageDelta.union(*@shared)
+    selected.map do |_klass, _method_name, file, full_name|
+      reached = Binpacker::Impact::CoverageDelta.union(shared, *@by_test[[file, full_name]])
+      { file: file, name: full_name, reached: reached }
+    end
+  end
+end
+
+def run_minitest(tests, wid, minitest_args, impact: false)
   unless defined?(Minitest)
     $stderr.puts "[worker-#{wid}] minitest is not available"
     return [1, [], 0, 0]
@@ -73,6 +152,12 @@ def run_minitest(tests, wid, minitest_args)
   Minitest.seed = options[:seed]
   srand Minitest.seed
 
+  tracker = nil
+  if impact
+    $minitest_impact_tracker ||= MinitestImpactTracker.new
+    tracker = $minitest_impact_tracker
+    tracker.begin_batch
+  end
   selected = []
   tests.group_by { |test| test["file"] }.each do |file, test_entries|
     path = File.expand_path(file)
@@ -80,6 +165,7 @@ def run_minitest(tests, wid, minitest_args)
     klasses_before = Minitest::Runnable.runnables.dup
     $stderr.puts "[worker-#{wid}] loading #{file}"
     load path
+    tracker&.loaded
 
     (Minitest::Runnable.runnables - klasses_before).each do |klass|
       klass.filter_runnable_methods(options).each do |method_name|
@@ -92,7 +178,7 @@ def run_minitest(tests, wid, minitest_args)
     return [1, [], 0, 0]
   end
 
-  return [0, [], 0, 0] if selected.empty?
+  return [0, [], 0, 0, (tracker ? [] : nil)] if selected.empty?
 
   timing_reporter = TimingReporter.new
   reporter = Minitest::CompositeReporter.new
@@ -110,8 +196,13 @@ def run_minitest(tests, wid, minitest_args)
   reporter.start
   hook_error = nil
   begin
-    selected.each do |klass, method_name, _file, _full_name|
-      klass.run(klass, method_name, reporter)
+    tracker&.parallel! if selected.any? { |klass, *| klass.respond_to?(:test_order) && klass.test_order == :parallel }
+    selected.each do |klass, method_name, file, full_name|
+      if tracker
+        tracker.around_run(file, full_name) { klass.run(klass, method_name, reporter) }
+      else
+        klass.run(klass, method_name, reporter)
+      end
     end
   ensure
     Minitest.parallel_executor.shutdown if Minitest.parallel_executor.respond_to?(:shutdown)
@@ -136,7 +227,7 @@ def run_minitest(tests, wid, minitest_args)
 
   exit_code = reporter.passed? && hook_error.nil? ? 0 : 1
   passed = results.size - failures
-  [exit_code, results, results.size, passed]
+  [exit_code, results, results.size, passed, tracker&.records(selected)]
 end
 
 if defined?(Minitest)
@@ -162,9 +253,17 @@ OptionParser.new do |opts|
   opts.on("--id ID", "Worker ID") { |v| options[:id] = v.to_i }
   opts.on("--rspec-arg ARG", "Pass-through to rspec") { |v| rspec_args << v }
   opts.on("--minitest-arg ARG", "Pass-through to minitest") { |v| minitest_args << v }
+  opts.on("--impact", "Record per-Test method coverage (impact.record)") { options[:impact] = true }
 end.parse!
 
 wid = options[:id]
+
+if options[:impact]
+  require File.expand_path("../lib/binpacker/impact/coverage_delta", __dir__)
+  # Minitest runs in this process, so Coverage starts here, before any test file loads. RSpec's child
+  # process starts its own through RUBYOPT (see run_rspec).
+  Coverage.start(methods: true) if options[:runner] == "minitest"
+end
 exit_code = 0
 
 # Test code must never see the orchestrator's control pipe. A test
@@ -203,9 +302,9 @@ loop do
   files = tests.map { |t| t["file"] }.uniq
   $stderr.puts "[worker-#{wid}] batch: #{files.size} files, #{tests.size} entries"
 
-  exit_code, results, total, passed = case options[:runner]
-  when "rspec"   then run_rspec(files, wid, rspec_args)
-  when "minitest" then run_minitest(tests, wid, minitest_args)
+  exit_code, results, total, passed, impacts = case options[:runner]
+  when "rspec"   then run_rspec(files, wid, rspec_args, tests: tests, impact: options[:impact])
+  when "minitest" then run_minitest(tests, wid, minitest_args, impact: options[:impact])
   else
     $stderr.puts "[worker-#{wid}] unknown runner: #{options[:runner]}"
     [1, [], 0, 0]
@@ -213,6 +312,9 @@ loop do
 
   results.each do |r|
     protocol.puts JSON.generate({ type: "timing", file: r[:file], name: r[:name], time: r[:time] })
+  end
+  (impacts || []).each do |r|
+    protocol.puts JSON.generate({ type: "impact", file: r[:file], name: r[:name], reached: r[:reached] })
   end
   protocol.puts JSON.generate({ type: "batch_result", exit_code: exit_code, passed: exit_code == 0, total: total, passed_count: passed })
   protocol.flush

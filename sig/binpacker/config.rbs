@@ -1,6 +1,7 @@
 module Binpacker
   class Config
     def initialize: (?profile: untyped, ?config_path: untyped) -> void
+    def impact: () -> Hash[String, untyped]
     def worker_count: () -> Integer
     def test_runner: () -> String
     def timing_file: () -> String
