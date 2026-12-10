@@ -62,11 +62,11 @@ module Binpacker
         return nil unless result.success?
 
         defs = []
-        stack = [result.value]
-        until stack.empty?
-          node = stack.pop
+        # Breadth-first: Array#each visits the children appended while it runs.
+        nodes = [result.value]
+        nodes.each do |node|
           defs << [node.name.to_s, node.location.start_line, node.location.end_line] if node.is_a?(Prism::DefNode)
-          stack.concat(node.compact_child_nodes)
+          nodes.concat(node.compact_child_nodes)
         end
         defs
       end
@@ -240,19 +240,21 @@ module Binpacker
 
     def parse_hunks(diff)
       hunks = []
+      current = nil
       old_no = new_no = 0
       diff.each_line(chomp: true) do |line|
         if (match = HUNK_HEADER.match(line))
-          hunks << Hunk.new(removed: [], added: [])
+          current = Hunk.new(removed: [], added: [])
+          hunks << current
           old_no = match[1].to_i
           new_no = match[2].to_i
-        elsif hunks.any?
+        elsif current
           case line[0]
           when "-"
-            hunks.last.removed << [old_no, line[1..]]
+            current.removed << [old_no, line[1..]]
             old_no += 1
           when "+"
-            hunks.last.added << [new_no, line[1..]]
+            current.added << [new_no, line[1..]]
             new_no += 1
           end
         end

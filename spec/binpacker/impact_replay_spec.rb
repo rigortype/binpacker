@@ -21,7 +21,8 @@ RSpec.describe "binpacker impact replay" do
     original = $stdout
     $stdout = stdout
     begin
-      Binpacker::CLI.new(args).run
+      # Name the profile: under CI=1 the default would be "ci", which this project does not define.
+      Binpacker::CLI.new(args.first(2) + ["--profile", "default"] + args.drop(2)).run
     ensure
       $stdout = original
     end
