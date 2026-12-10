@@ -4,6 +4,8 @@ require_relative 'binpacker/version'
 require_relative 'binpacker/config'
 require_relative 'binpacker/timing'
 require_relative 'binpacker/impact_map'
+require_relative 'binpacker/impact_selection'
+require_relative 'binpacker/impact_replay'
 require_relative 'binpacker/test_discovery'
 require_relative 'binpacker/worker_queue'
 require_relative 'binpacker/scheduler'
@@ -25,4 +27,5 @@ module Binpacker
   DiscoveryError = Class.new(Error)
   SchedulerError = Class.new(Error)
   WorkerError = Class.new(Error)
+  ImpactError = Class.new(Error)
 end

@@ -175,6 +175,32 @@ This is recording only. Nothing reads the map yet; selecting the Tests a change 
 - Code that runs in a subprocess, or in a non-main Ractor, is invisible. A Test that depends on it has nothing recorded for it.
 - With `impact.record` off (the default), the worker's command line, environment and output are unchanged.
 
+### Estimating selection with `binpacker impact replay`
+
+Before selecting anything, replay past commit ranges against a recorded map to see what change-based selection would have saved. Replay changes nothing and runs no Tests:
+
+```sh
+binpacker impact replay --map tmp/binpacker.impact --json replay.json abc123..def456 def456..0a1b2c3
+binpacker impact replay --ranges-file ranges.txt   # one BASE..HEAD per line, `#` comments allowed
+```
+
+`--map` defaults to `impact.map_file` and `--timings` to the profile's `timing_file`; Tests come from the profile's discovery in the current directory, weighed like a run weighs them (a Test without history falls back to its file size). Each range prints one line (`changed=`, `selected=S/T`, the skipped weight against the total, and `[FULL: …]` with the reasons when everything would run), followed by a summary: the share of full runs, a histogram of their reasons by kind, and the saving's min, p25, median, p75, max and mean over all ranges, where a full run counts as 0% saved. `--json` writes the same per range, with the selected and skipped Test keys.
+
+Each range is diffed from `git merge-base BASE HEAD` to `HEAD`, renames counted as delete plus add. Every changed path is classified in this order, under `impact`:
+
+| Key | Meaning |
+|---|---|
+| `ignore` (default `[]`) | Globs for changed paths that affect no Test (docs, say). Checked first. |
+| `full_run_on` (default `[]`) | Globs that make any match a full run, such as data files the code reads. |
+| `always_run` (default `[]`) | Globs over Test files that are always selected, for Tests coverage cannot see into (subprocess Tests). |
+| `source_roots` (default `["lib", "app"]`) | Directories whose `.rb` files are source. |
+
+- A changed Test file selects its Tests. A changed source file selects by method; any other path is **unclassified** and means a full run, so a path binpacker has no rule for is never silently skipped.
+- A source file no Test reached in the map (new code) means a full run.
+- Methods are matched by **name**, not by line range: the map is usually recorded at a different revision than the range replayed, so its line numbers are not comparable. A Test is selected when its map entry holds a method with a changed name; the same name twice in a file over-selects. Methods come from parsing the file at both revisions (Prism, or `RubyVM::AbstractSyntaxTree` where Prism is not bundled).
+- A changed line outside every method (class body, constants, requires, DSL calls) is a load-time change and selects every Test that reached the file. Blank and comment-only lines change nothing, except magic comments such as `# frozen_string_literal:`, which count as code. A file that does not parse selects all its reachers.
+- Replay does not check the map's freshness; selection at run time will.
+
 ## Roadmap
 
 - **Example-level granularity for scheduling** — `test_granularity: example` already exists for timing; using it to partition would let sharding past the heaviest-file floor.

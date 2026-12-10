@@ -23,7 +23,11 @@ module Binpacker
       },
       "impact" => {
         "record" => false,
-        "map_file" => "binpacker.impact"
+        "map_file" => "binpacker.impact",
+        "full_run_on" => [],
+        "always_run" => [],
+        "ignore" => [],
+        "source_roots" => %w[lib app]
       }
     }.freeze
 

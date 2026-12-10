@@ -23,6 +23,10 @@ module Binpacker
       @skill_path = false
       @skill_describe = false
       @skill_name = nil
+      @map_path = nil
+      @timings_path = nil
+      @json_path = nil
+      @ranges_file = nil
       # A CI matrix sets env vars far more easily than it rewrites the command a Makefile target runs, so
       # BINPACKER_SHARD is a first-class way in; an explicit --shard still wins over it.
       @shard_spec = ENV.fetch('BINPACKER_SHARD', nil)
@@ -39,6 +43,8 @@ module Binpacker
         cmd_shards_check
       when 'shards-merge'
         cmd_shards_merge
+      when 'impact'
+        cmd_impact
       when 'init'
         cmd_init
       when 'skill'
@@ -96,6 +102,22 @@ module Binpacker
 
         opts.on('--output PATH', '(shards-merge) Where to write the merged timing file') do |v|
           @output_path = v
+        end
+
+        opts.on('--map PATH', '(impact replay) The impact map to replay against') do |v|
+          @map_path = v
+        end
+
+        opts.on('--timings PATH', '(impact replay) The timing file to weigh Tests with') do |v|
+          @timings_path = v
+        end
+
+        opts.on('--json PATH', '(impact replay) Write the per-range results and summary as JSON') do |v|
+          @json_path = v
+        end
+
+        opts.on('--ranges-file PATH', '(impact replay) Read BASE..HEAD ranges from PATH, one per line') do |v|
+          @ranges_file = v
         end
 
         opts.on('--list', '(skill) List bundled skills') do
@@ -327,6 +349,50 @@ module Binpacker
            'example group run by several shards.'
     end
 
+    # `binpacker impact <subcommand>`; only `replay` exists. Positional arguments after the subcommand are the
+    # BASE..HEAD ranges.
+    def cmd_impact
+      subcommand, *ranges = @shard_reports
+      unless subcommand == 'replay'
+        warn(subcommand ? "unknown impact subcommand: #{subcommand}" : 'impact needs a subcommand: replay')
+        exit 1
+      end
+
+      cmd_impact_replay(ranges)
+    rescue Error => e
+      warn "binpacker impact replay: #{e.message}"
+      exit 1
+    end
+
+    def cmd_impact_replay(ranges)
+      ranges += ImpactReplay.read_ranges_file(@ranges_file) if @ranges_file
+      raise ImpactError, 'no ranges given: pass BASE..HEAD arguments or --ranges-file PATH' if ranges.empty?
+
+      ranges.each { |range| ImpactReplay.parse_range(range) }
+      config = Config.new(profile: @profile)
+      map_path = @map_path || config.impact['map_file']
+      stored = ImpactMap.new(map_path).load_any_revision
+      raise ImpactError, "no usable impact map at #{map_path} (record one with impact.record: true)" unless stored
+
+      discovery_klass = config.test_runner == 'rspec' ? RSpecDiscovery : MinitestDiscovery
+      tests = discovery_klass.new(config).enumerate
+      weights = Timing.new(@timings_path || config.timing_file).load_with_fallback(tests)
+      selection = ImpactSelection.new(
+        map: stored.last, tests: tests, impact: config.impact,
+        test_pattern: config.test_pattern, test_exclude: config.test_exclude
+      )
+      rows, summary = ImpactReplay.new(selection: selection, weights: weights).call(ranges)
+
+      rows.each { |row| puts ImpactReplay.format_row(row) }
+      puts ''
+      ImpactReplay.format_summary(summary).each { |line| puts line }
+      return unless @json_path
+
+      data = ImpactReplay.to_h(rows, summary).merge('map_revision' => stored.first, 'tests' => tests.size)
+      File.write(@json_path, JSON.pretty_generate(data))
+      puts "Replay written to #{@json_path}"
+    end
+
     def test_unit_label(config)
       config.test_runner == 'rspec' ? 'example' : 'test'
     end
@@ -343,6 +409,7 @@ module Binpacker
           run          Execute tests across worker processes
           shards-check Verify a sharded matrix's run reports cover the whole suite
           shards-merge Fold the timing files a sharded matrix wrote into one
+          impact       `impact replay RANGE...`: estimate what change-based selection would have saved
           calibrate    Run tests serially to generate timing data
           init         Create binpacker.yml with auto-detected settings
           describe     Report project state and recommend the next skill
@@ -355,6 +422,10 @@ module Binpacker
           --shard K/N      (run) Run only shard K of N (1-based; env: BINPACKER_SHARD)
           --base PATH      (shards-merge) The timing file every shard started from
           --output PATH    (shards-merge) Where to write the merged timing file
+          --map PATH       (impact replay) The impact map (default: impact.map_file)
+          --timings PATH   (impact replay) The timing file (default: timing_file)
+          --json PATH      (impact replay) Write per-range results and the summary as JSON
+          --ranges-file P  (impact replay) Read BASE..HEAD ranges from P, one per line
           --list           (skill) List bundled skills
           --path           (skill) Print the SKILL.md path for <name>
           --describe       (skill) Report project state and next skill
@@ -367,6 +438,7 @@ module Binpacker
           binpacker run --shard 2/3 --report shard-2.json
           binpacker shards-check shard-*.json
           binpacker shards-merge --base base.timings --output merged.timings shard-*.timings
+          binpacker impact replay --map tmp/binpacker.impact abc123..def456 --json replay.json
           binpacker calibrate --incremental
           binpacker describe
           binpacker skill binpacker-setup
