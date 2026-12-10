@@ -7,10 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-12-10
+
+v0.6.2 introduces opt-in recording of each test's source and method coverage in an impact map. The map records the revision alongside the observed coverage, providing data for future change-based test selection. Recording is disabled by default and does not yet select tests.
+
 ### Added
 
-- **[impact]** `impact.record: true` records per-Test method coverage into `impact.map_file` (default `binpacker.impact`).
-  - The map lists, for each Test, the project source files it reached and the methods it called, stamped with the recorded revision. It is recording only for now: nothing selects Tests from it yet. Coverage slows the run, code that runs in subprocesses or non-main Ractors is not observed, and with the key off the run is unchanged.
+- **[impact]** `impact.record: true` records per-test coverage in `impact.map_file`, which defaults to `binpacker.impact` ([#28](https://github.com/rigortype/binpacker/pull/28)).
+  - The map records project source files and methods reached by each test at the recorded revision. Recording adds overhead and does not observe code running in subprocesses or non-main Ractors.
 
 ## [0.6.1] - 2026-12-10
 
@@ -180,7 +184,8 @@ work-stealing.
 - **[calibration]** `binpacker calibrate` runs tests serially to seed the
   timing file before the first parallel run.
 
-[Unreleased]: https://github.com/rigortype/binpacker/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/rigortype/binpacker/compare/v0.6.2...HEAD
+[0.6.2]: https://github.com/rigortype/binpacker/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/rigortype/binpacker/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/rigortype/binpacker/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/rigortype/binpacker/compare/v0.4.0...v0.5.0
