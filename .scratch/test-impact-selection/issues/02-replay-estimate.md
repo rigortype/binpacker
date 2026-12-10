@@ -1,6 +1,6 @@
 # 02 — `binpacker impact replay`: estimate the saving before building selection
 
-Status: in-progress
+Status: done (no-go for Rigor; see PRD "Issue 02: replay on Rigor")
 Severity: Medium
 
 ## What
